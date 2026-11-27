@@ -290,6 +290,7 @@ $('logoutBtn').addEventListener('click',working(async()=>{await db.auth.signOut(
 document.querySelectorAll('.tab').forEach(b=>b.addEventListener('click',()=>showTab(b.dataset.tab)));
 $('workDate').value=new Date().toLocaleDateString('en-CA');$('closureMonth').value=$('workDate').value.slice(0,7);
 $('shiftForm').addEventListener('submit',working(async()=>{const obj={caregiver_id:session.user.id,caregiver_name:profile.display_name,patient_id:$('patient').value,work_date:$('workDate').value,environment:$('environment').value,shift_hours:Number($('hours').value),start_time:$('start').value||null,end_time:$('end').value||null,shift_kind:$('caregiverType').value==='avulsa'?'Avulso':$('kind').value,caregiver_type:$('caregiverType').value,notes:$('notes').value.trim()};const duplicate=shifts.some(s=>s.caregiver_id===session.user.id&&s.work_date===obj.work_date&&s.patient_id===obj.patient_id&&s.status!=='rejected');if(duplicate&&!confirm('Já existe um plantão seu para esse paciente na data informada. Deseja enviar outro registro?'))return;const {error}=await db.from('care_shifts').insert(obj);if(error)throw error;$('notes').value='';notice('Plantão enviado para aprovação.');await refresh();showTab('new')}));
+const reversalDateBR=d=>d?String(d).split('-').reverse().join('/'):'—';
 let reversalBusy=false;
 $('historyList').addEventListener('click',working(async ev=>{
  const b=ev.target.closest('button[data-action="reverse-approval"]');
@@ -298,11 +299,11 @@ $('historyList').addEventListener('click',working(async ev=>{
  const s=shifts.find(x=>String(x.id)===b.dataset.id);
  if(!s||s.status!=='approved')throw Error('Plantão não está aprovado. Atualize a página.');
  if(hasPaymentRecord(s.id))throw Error('Há pagamento registrado para este plantão.');
- const reason=prompt(`Motivo da reversão de ${s.caregiver_name} em ${dateBR(s.work_date)}:`, '');
+ const reason=prompt(`Motivo da reversão de ${s.caregiver_name} em ${reversalDateBR(s.work_date)}:`, '');
  if(reason===null)return;
  if(reason.trim().length<5||reason.trim().length>500)throw Error('Informe um motivo de 5 a 500 caracteres.');
  const patient=patients.find(p=>p.id===s.patient_id)?.name||'Paciente';
- if(!confirm(`Reverter apenas este plantão?\n${s.caregiver_name} · ${dateBR(s.work_date)}\n${patient} · ${s.shift_hours}h · ${money(total(s))}\nID: ${s.id}\nVoltará para Pendente, sem excluir o registro.`))return;
+ if(!confirm(`Reverter apenas este plantão?\n${s.caregiver_name} · ${reversalDateBR(s.work_date)}\n${patient} · ${s.shift_hours}h · ${money(total(s))}\nID: ${s.id}\nVoltará para Pendente, sem excluir o registro.`))return;
  reversalBusy=true;b.disabled=true;
  try{
   const {data:adjustments,error:adjError}=await db.rpc('care_shift_adj_list_v4o',{});
