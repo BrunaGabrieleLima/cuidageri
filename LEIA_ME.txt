@@ -1,10 +1,6 @@
-CuidaGeri - correcao de solicitacao de ajuste por ID unico
-
-1. No repositorio BrunaGabrieleLima/cuidageri, substitua app.js por este arquivo.
-2. Substitua shift-adjustments-v4o.js por este arquivo.
-3. Nao substitua index.html, config.js nem qualquer outro arquivo.
-4. Apos o deploy Vercel, force a atualizacao do navegador (Ctrl+Shift+R).
-5. Verifique o historico de Vandise em 12/11: os dois lancamentos devem ter botoes independentes.
-6. Teste envio de ajuste apenas em registro de teste, evitando pagamentos reais.
-
-Nao precisa de SQL. A correcao nao modifica banco nem financeiro.
+Atualizacao: encerramento por cuidadora e competencia.
+1. Backup do Supabase. Execute 02_encerramento_por_cuidadora.sql no SQL Editor (substitui o mecanismo por paciente ja instalado).
+2. Substitua app.js, index.html e my-shifts-v4n.js no GitHub. Nao altere config.js.
+3. Teste com dados ficticios: duas cuidadoras do mesmo paciente, uma cuidadora com dois pacientes da mesma organizacao, pendencias de aprovacao, reabertura, pagamentos apos encerramento e historico da cuidadora.
+Os encerramentos antigos por paciente permanecem arquivados, sem efeito de bloqueio; nenhum fechamento por cuidadora e criado automaticamente. A separacao por organizacao e mantida. Registros sem cuidadora vinculada ou organizacao precisam ser regularizados para encerrar. A migracao nao reforma as demais politicas de acesso existentes.
+Sintaxe JavaScript verificada; SQL e interface nao testados no Supabase de producao.
