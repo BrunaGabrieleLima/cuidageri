@@ -74,7 +74,7 @@ function renderAvulsas(){
  const visible=groups.filter(([k])=>!$('financeCaregiver').value||k===$('financeCaregiver').value);
  const sections=[['casualSummary',g=>g.every(s=>s.caregiver_type==='avulsa')],['financeList',g=>g.every(s=>s.caregiver_type==='recorrente')],['mixedFinance',g=>!g.every(s=>s.caregiver_type==='avulsa')&&!g.every(s=>s.caregiver_type==='recorrente')]];
  for(const [id,test] of sections){$(id).innerHTML=visible.filter(([,g])=>test(g)).map(([k,g])=>financeGroupHTML(k,g)).join('')||'<p class="muted">Nenhuma cuidadora para os filtros escolhidos.</p>';}
- renderAudit(); loadCaregiverClosures();
+ loadCaregiverClosures();
 }
 async function loadCaregiverClosures(){
  const request=++closeRequest,month=$('financeMonth').value;
@@ -586,18 +586,4 @@ $('installHelp').addEventListener('click',e=>{if(e.target===$('installHelp'))$('
 if('serviceWorker' in navigator){window.addEventListener('load',()=>navigator.serviceWorker.register('/service-worker.js').catch(()=>{}));}
 
 
-function auditRows(){const m=$('financeMonth').value,p=$('closePatient').value;return shifts.filter(s=>s.patient_id===p&&s.work_date.slice(0,7)===m&&s.status!=='rejected');}
-function renderAudit(){
- const patient=$('closePatient'),old=patient.value;patient.innerHTML=patients.map(p=>`<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');if(patients.some(p=>p.id===old))patient.value=old;
- const rows=auditRows(),approved=rows.filter(s=>s.status==='approved'),pending=rows.filter(s=>s.status==='pending'),month=$('financeMonth').value,flags=[];
- if(pending.length)flags.push(`${pending.length} plantão(ões) pendente(s) de aprovação.`);
- const seen=new Set(),rates=new Map(),hours=new Map();
- for(const s of rows){const key=JSON.stringify([financeKey(s),s.work_date,s.shift_hours,s.start_time,s.end_time,s.shift_kind]);if(seen.has(key))flags.push(`Possível duplicidade: ${s.work_date} — ${s.caregiver_name}`);seen.add(key);hours.set(s.work_date,(hours.get(s.work_date)||0)+Number(s.shift_hours||0));}
- for(const s of approved){const k=JSON.stringify([financeKey(s),s.environment,s.shift_hours,s.shift_kind]);if(!rates.has(k))rates.set(k,new Set());rates.get(k).add(cents(s.rate));if(cents(s.rate)<=0)flags.push(`Diária zerada ou inválida: ${s.work_date} — ${s.caregiver_name}`);if(cents(paid(s.id))>cents(total(s)))flags.push(`Pagamento acima do devido: ${s.work_date} — ${s.caregiver_name}`);const pp=payments.filter(p=>p.shift_id===s.id),pk=new Set();for(const p of pp){const key=JSON.stringify([p.paid_on,cents(p.amount),p.reference||'']);if(pk.has(key))flags.push(`Possível pagamento repetido: ${s.work_date} — ${s.caregiver_name}`);pk.add(key);}}
- for(const [k,v] of rates)if(v.size>1)flags.push(`Diárias diferentes para ${approved.find(s=>financeKey(s)===JSON.parse(k)[0])?.caregiver_name||'cuidadora'} (${JSON.parse(k)[2]}h): ${[...v].map(x=>money(x/100)).join(' / ')}`);
- const schedule=$('auditSchedule').value,h=Number($('auditHours').value),today=new Date().toLocaleDateString('sv-SE');
- if(/^\d{4}-\d{2}$/.test(month)&&schedule!=='none'&&h>0&&h<=24){const [y,m]=month.split('-').map(Number);for(let d=1;d<=new Date(y,m,0).getDate();d++){const date=month+'-'+String(d).padStart(2,'0');if(date>today)continue;const weekday=new Date(y,m-1,d).getDay();const expected=schedule==='daily'||(weekday!==0&&weekday!==6)?h:0;const actual=hours.get(date)||0;if(actual!==expected)flags.push(`${date}: ${actual}h registradas / ${expected}h previstas`);}}
- $('auditResult').innerHTML=`<p>Saldo aprovado do paciente: <b>${money(approved.reduce((a,s)=>a+remainingCents(s),0)/100)}</b></p>`+(schedule==='none'?'<p class="muted">Cobertura não conferida: informe a escala.</p>':'')+(flags.length?'<ul>'+flags.map(f=>'<li>'+esc(f)+'</li>').join('')+'</ul>':'<p>Nenhum alerta nos critérios verificados.</p>');
 
-}
-for(const id of ['closePatient','auditSchedule','auditHours'])$(id).addEventListener('change',renderAudit);
