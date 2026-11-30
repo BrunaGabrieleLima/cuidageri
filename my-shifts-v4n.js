@@ -1,4 +1,4 @@
-/* CuidaGeri | Meus plantoes - consulta apenas do mes corrente.
+/* CuidaGeri | Meus plantoes - consulta por competencia.
    Isolado do app.js. Nao disponibiliza campos financeiros nem exportacao.
    A autorizacao de acesso aos dados continua responsabilidade do Supabase/RLS. */
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
@@ -28,7 +28,7 @@ function status(message) { if ($('myShiftsStatus')) $('myShiftsStatus').textCont
 async function loadMyShifts() {
   if (!db || !isVisible()) return;
   const request = ++currentRequest;
-  const list = $('myShiftsList'); list.replaceChildren();
+  const list = $('myShiftsList'); list.replaceChildren();$('myShiftsTotals').replaceChildren();
   status('Consultando seus plantões...');
   try {
     const {data:sessionResult,error:sessionError} = await db.auth.getUser();
@@ -41,15 +41,16 @@ async function loadMyShifts() {
     if (!profile || profile.role !== 'caregiver' || !profile.approved || profile.access_removed_at) {
       throw new Error('Esta consulta está disponível somente para cuidadoras autorizadas.');
     }
-    const now = new Date();
-    const y=now.getFullYear(), m=String(now.getMonth()+1).padStart(2,'0');
+    const chosen=$('myShiftsMonth').value;
+    if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(chosen))throw Error('Selecione uma competência.');
+    const [ys,m]=chosen.split('-'),y=Number(ys),now=new Date(y,Number(m)-1,1);
     const start=`${y}-${m}-01`;
     const nextStart = now.getMonth() === 11 ? `${y+1}-01-01` : `${y}-${String(now.getMonth()+2).padStart(2,'0')}-01`;
-    const {data:rows,error:shiftError} = await db.from('care_shifts')
+    const rows=[]; for(let offset=0;;offset+=200){const {data:page,error:shiftError} = await db.from('care_shifts')
       .select('id,caregiver_id,work_date,patient_id,environment,shift_hours,status,start_time,end_time')
       .eq('caregiver_id',user.id).gte('work_date',start).lt('work_date',nextStart)
-      .order('work_date',{ascending:false}).limit(200);
-    if (shiftError) throw shiftError;
+      .order('work_date',{ascending:false}).order('id').range(offset,offset+199);
+    if (shiftError) throw shiftError; rows.push(...page);if(page.length<200)break;}
     if (request !== currentRequest || !isVisible()) return;
     const patientIds = [...new Set((rows||[]).map(r=>r.patient_id).filter(Boolean))];
     let names = new Map();
@@ -61,8 +62,9 @@ async function loadMyShifts() {
     }
     if (request !== currentRequest || !isVisible()) return;
     status(`Plantões de ${m}/${y} • ${rows.length} registro(s) • somente consulta`);
+    for(const [label,value] of [['Plantões',rows.length],['Horas aprovadas',rows.filter(r=>r.status==='approved').reduce((a,r)=>a+Number(r.shift_hours||0),0)],['Pendentes',rows.filter(r=>r.status==='pending').length]]){const box=create('div',undefined,'stat');box.append(create('small',label),create('b',value));$('myShiftsTotals').append(box);}
     if (!rows.length) {
-      list.append(create('p','Nenhum plantão disponível para consulta neste mês. Os meses finalizados seguem a regra de visualização única.', 'muted'));
+      list.append(create('p','Nenhum plantão disponível para consulta neste mês.', 'muted'));
       return;
     }
     const watermark = `${profile.display_name || 'Cuidadora'} • ${user.email || 'Conta Google'}`;
@@ -94,6 +96,8 @@ function start() {
       queueMicrotask(loadMyShifts);
     }
   });
+  $('myShiftsMonth').value=new Date().toLocaleDateString('sv-SE').slice(0,7);
+  $('myShiftsMonth').addEventListener('change',loadMyShifts);
   $('myShiftsReload')?.addEventListener('click',loadMyShifts);
   db.auth.onAuthStateChange(()=>{ currentRequest++; });
 }

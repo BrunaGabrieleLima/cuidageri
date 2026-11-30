@@ -3,6 +3,7 @@ import {createClient} from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2
 const cfg=window.APP_CONFIG||{};
 const ok=cfg.supabaseUrl?.startsWith('https://') && cfg.supabaseAnonKey && !cfg.supabaseAnonKey.startsWith('COLE_');
 const $=id=>document.getElementById(id), money=n=>Number(n||0).toLocaleString('pt-BR',{style:'currency',currency:'BRL'}), esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let closeRequest=0;
 let db,profile,session,patients=[],shifts=[],payments=[],profiles=[],invitedPeople=[];
 let recoveringPassword=false,confirmationEmail="",signupCaptchaWidget=null;
 const isAdmin=()=>profile?.role==='admin'&&profile?.approved===true&&!profile?.access_removed_at;
@@ -65,6 +66,7 @@ function renderAvulsas(){
  const rows=financeRecords();
  $('financeSummary').innerHTML=`<div class="stat"><small>Valor aprovado</small><b>${money(sumFinance(rows,total))}</b></div><div class="stat"><small>Registrado como pago</small><b>${money(sumFinance(rows,s=>paid(s.id)))}</b></div><div class="stat"><small>Saldo aprovado</small><b>${money(rows.reduce((a,s)=>a+remainingCents(s),0)/100)}</b></div>`;
  for(const [id,mode] of [['casualSummary','avulsa'],['financeList','recorrente']]){const list=rows.filter(s=>s.caregiver_type===mode);$(id).innerHTML=financeGroups(list).map(([k,g])=>financeGroupHTML(k,g,mode)).join('')||'<p class="muted">Nenhum plantão aprovado para os filtros escolhidos.</p>';}
+ renderAudit();
  const unknown=rows.filter(s=>!['avulsa','recorrente'].includes(s.caregiver_type));if(unknown.length)$('financeList').innerHTML+='<h3>Modalidade não informada — revisar</h3>'+financeGroups(unknown).map(([k,g])=>financeGroupHTML(k,g,'unknown')).join('');
 }
 
@@ -204,7 +206,7 @@ async function boot(){
    document.querySelectorAll('.adminOnly').forEach(el=>el.hidden=p.role!=='admin');
    document.querySelectorAll('.caregiverOnly').forEach(el=>el.hidden=p.role==='admin');
    showTab(p.role==='admin'?'dashboard':'new');
-   $('monthHistory').hidden=true;$('monthHistory').innerHTML='';await refresh();if(isAdmin())await loadOrg4f();else await acceptOrgInvite4f();
+   await refresh();if(isAdmin())await loadOrg4f();else await acceptOrgInvite4f();
  }
 }
 // Cadastro pessoal: consulta somente o proprio perfil e as organizacoes do usuario autenticado.
@@ -231,7 +233,7 @@ async function renderMyProfile(){
  panel.innerHTML=details.map(([label,value])=>`<div class="myProfileField"><small>${esc(label)}</small><strong>${esc(value)}</strong></div>`).join('')+
  '<p class="myProfileNote">Informações somente para consulta. Para alterar o cadastro ou o vínculo familiar, entre em contato com a administração.</p>';
 }
-function showTab(id){if(id!=='closeMonth'){$('monthHistory').innerHTML='';$('monthHistory').hidden=true;}document.querySelectorAll('.pane').forEach(el=>el.hidden=el.id!==id);document.querySelectorAll('.tab').forEach(el=>el.classList.toggle('active',el.dataset.tab===id));if(id==='myProfile')renderMyProfile().catch(fail)}
+function showTab(id){document.querySelectorAll('.pane').forEach(el=>el.hidden=el.id!==id);document.querySelectorAll('.tab').forEach(el=>el.classList.toggle('active',el.dataset.tab===id));if(id==='myProfile')renderMyProfile().catch(fail)}
 if(!ok){$('setup').hidden=false;$('auth').hidden=true}else{
  db=createClient(cfg.supabaseUrl,cfg.supabaseAnonKey,{auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:true,storageKey:'cuidageri-auth'}});
  db.auth.onAuthStateChange(()=>{setTimeout(()=>boot().catch(fail),0);});
@@ -302,7 +304,7 @@ $('resendConfirmation').addEventListener('click',working(async()=>{if(!confirmat
 $('resetForm').addEventListener('submit',working(async()=>{const password=$('resetPassword').value;if(password.length<6||password!==$('resetConfirm').value)throw Error('As senhas devem coincidir e ter no mínimo 6 caracteres.');const {error}=await db.auth.updateUser({password});if(error)throw error;recoveringPassword=false;$('resetPassword').value='';$('resetConfirm').value='';notice('Senha atualizada com sucesso.');await boot();}));
 $('logoutBtn').addEventListener('click',working(async()=>{await db.auth.signOut();await boot()}));
 document.querySelectorAll('.tab').forEach(b=>b.addEventListener('click',()=>showTab(b.dataset.tab)));
-$('workDate').value=new Date().toLocaleDateString('en-CA');$('closureMonth').value=$('workDate').value.slice(0,7);$('financeMonth').value=new Date().toLocaleDateString('sv-SE').slice(0,7);
+$('workDate').value=new Date().toLocaleDateString('en-CA');$('financeMonth').value=new Date().toLocaleDateString('sv-SE').slice(0,7);
 $('shiftForm').addEventListener('submit',working(async()=>{const obj={caregiver_id:session.user.id,caregiver_name:profile.display_name,patient_id:$('patient').value,work_date:$('workDate').value,environment:$('environment').value,shift_hours:Number($('hours').value),start_time:$('start').value||null,end_time:$('end').value||null,shift_kind:$('caregiverType').value==='avulsa'?'Avulso':$('kind').value,caregiver_type:$('caregiverType').value,notes:$('notes').value.trim()};const duplicate=shifts.some(s=>s.caregiver_id===session.user.id&&s.work_date===obj.work_date&&s.patient_id===obj.patient_id&&s.status!=='rejected');if(duplicate&&!confirm('Já existe um plantão seu para esse paciente na data informada. Deseja enviar outro registro?'))return;const {error}=await db.from('care_shifts').insert(obj);if(error)throw error;$('notes').value='';notice('Plantão enviado para aprovação.');await refresh();showTab('new')}));
 const reversalDateBR=d=>d?String(d).split('-').reverse().join('/'):'—';
 let reversalBusy=false;
@@ -419,20 +421,6 @@ $('financeCaregiver').addEventListener('change',()=>renderAvulsas());
 $('exportAvulsas').addEventListener('click',()=>{if(!isAdmin())return;csvExport('fechamento_avulsas.csv',avulsaRows());});
 $('exportFinance').addEventListener('click',()=>{if(!isAdmin())return;csvExport('financeiro.csv',financeRecords().map(s=>({data:s.work_date,cuidadora:s.caregiver_name,modalidade:caregiverTypeLabel(s.caregiver_type),diaria:s.rate,transporte:s.transport,alimentacao:s.meals,outros:s.other_costs,devido:total(s),pago:paid(s.id),saldo:total(s)-paid(s.id)})));});
 
-// Fechamento mensal: o resultado vem de uma função atômica no banco, que permite uma única leitura.
-$('finishMonthBtn').addEventListener('click',working(async()=>{
- if(isAdmin())throw Error('Administradores já possuem histórico completo.');
- const month=$('closureMonth').value;
- if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(month))throw Error('Selecione um mês válido.');
- if(!confirm(`Finalizar ${month}? O histórico deste mês será exibido UMA VEZ e os lançamentos ficarão bloqueados. Deseja continuar?`))return;
- const btn=$('finishMonthBtn');btn.disabled=true;
- try{const {data,error}=await db.rpc('care_finalize_month_once',{p_month:month+'-01'});if(error)throw error;
- const rows=Array.isArray(data)?data:[];
- $('monthHistory').hidden=false;
- $('monthHistory').innerHTML=`<h3>Histórico de ${esc(month)} — visualização única</h3>`+(rows.length?rows.map(s=>`<div class="record"><div class="recordHead"><span>${esc(s.work_date)} · ${esc(s.patient_name||'Paciente')}</span><span class="pill ${esc(s.status)}">${statusLabel(s.status)}</span></div><div class="recordMeta">${esc(s.environment)} · ${esc(s.shift_hours)}h · ${esc(s.shift_kind)}${s.notes?'<br>'+esc(s.notes):''}</div></div>`).join(''):'<p class="muted">Nenhum plantão registrado.</p>');
- notice('Mês finalizado. Consulte o histórico agora: ele não será reaberto depois.');await refresh();
- }finally{btn.disabled=false;}
-}));
 // Conferência CSV administrativa, sem inserção automática de dados históricos.
 $('csvFile').addEventListener('change',working(async()=>{
  if(!isAdmin())throw Error('Somente a administração pode conferir CSV.');
@@ -444,7 +432,6 @@ $('csvFile').addEventListener('change',working(async()=>{
  const sample=lines.slice(0,21).map(split);const heads=sample[0];$('csvPreview').innerHTML=`<p class="muted">${lines.length-1} linhas encontradas. Prévia das primeiras 20; nenhuma linha foi importada.</p><div class="tableScroll"><table class="detailTable"><thead><tr>${heads.map(x=>`<th>${esc(x)}</th>`).join('')}</tr></thead><tbody>${sample.slice(1).map(row=>`<tr>${heads.map((_,i)=>`<td>${esc(row[i]||'')}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
 }));
 
-$('closureMonth').addEventListener('change',()=>{$('monthHistory').innerHTML='';$('monthHistory').hidden=true;});
 
 // Campos de cadastro: um plantão avulso já identifica sua categoria.
 function syncShiftFields(){const isCasual=$('caregiverType').value==='avulsa';$('kindField').hidden=isCasual;$('kind').disabled=isCasual;if(isCasual)$('kind').value='Avulso'}
@@ -566,3 +553,22 @@ for(const btn of document.querySelectorAll('.installApp'))btn.addEventListener('
 $('closeInstallHelp').addEventListener('click',()=>{$('installHelp').hidden=true});
 $('installHelp').addEventListener('click',e=>{if(e.target===$('installHelp'))$('installHelp').hidden=true});
 if('serviceWorker' in navigator){window.addEventListener('load',()=>navigator.serviceWorker.register('/service-worker.js').catch(()=>{}));}
+
+
+function auditRows(){const m=$('financeMonth').value,p=$('closePatient').value;return shifts.filter(s=>s.patient_id===p&&s.work_date.slice(0,7)===m&&s.status!=='rejected');}
+function renderAudit(){
+ const patient=$('closePatient'),old=patient.value;patient.innerHTML=patients.map(p=>`<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');if(patients.some(p=>p.id===old))patient.value=old;
+ const rows=auditRows(),approved=rows.filter(s=>s.status==='approved'),pending=rows.filter(s=>s.status==='pending'),month=$('financeMonth').value,flags=[];
+ if(pending.length)flags.push(`${pending.length} plantão(ões) pendente(s) de aprovação.`);
+ const seen=new Set(),rates=new Map(),hours=new Map();
+ for(const s of rows){const key=JSON.stringify([financeKey(s),s.work_date,s.shift_hours,s.start_time,s.end_time,s.shift_kind]);if(seen.has(key))flags.push(`Possível duplicidade: ${s.work_date} — ${s.caregiver_name}`);seen.add(key);hours.set(s.work_date,(hours.get(s.work_date)||0)+Number(s.shift_hours||0));}
+ for(const s of approved){const k=JSON.stringify([financeKey(s),s.environment,s.shift_hours,s.shift_kind]);if(!rates.has(k))rates.set(k,new Set());rates.get(k).add(cents(s.rate));if(cents(s.rate)<=0)flags.push(`Diária zerada ou inválida: ${s.work_date} — ${s.caregiver_name}`);if(cents(paid(s.id))>cents(total(s)))flags.push(`Pagamento acima do devido: ${s.work_date} — ${s.caregiver_name}`);const pp=payments.filter(p=>p.shift_id===s.id),pk=new Set();for(const p of pp){const key=JSON.stringify([p.paid_on,cents(p.amount),p.reference||'']);if(pk.has(key))flags.push(`Possível pagamento repetido: ${s.work_date} — ${s.caregiver_name}`);pk.add(key);}}
+ for(const [k,v] of rates)if(v.size>1)flags.push(`Diárias diferentes para ${approved.find(s=>financeKey(s)===JSON.parse(k)[0])?.caregiver_name||'cuidadora'} (${JSON.parse(k)[2]}h): ${[...v].map(x=>money(x/100)).join(' / ')}`);
+ const schedule=$('auditSchedule').value,h=Number($('auditHours').value),today=new Date().toLocaleDateString('sv-SE');
+ if(/^\d{4}-\d{2}$/.test(month)&&schedule!=='none'&&h>0&&h<=24){const [y,m]=month.split('-').map(Number);for(let d=1;d<=new Date(y,m,0).getDate();d++){const date=month+'-'+String(d).padStart(2,'0');if(date>today)continue;const weekday=new Date(y,m-1,d).getDay();const expected=schedule==='daily'||(weekday!==0&&weekday!==6)?h:0;const actual=hours.get(date)||0;if(actual!==expected)flags.push(`${date}: ${actual}h registradas / ${expected}h previstas`);}}
+ $('auditResult').innerHTML=`<p>Saldo aprovado do paciente: <b>${money(approved.reduce((a,s)=>a+remainingCents(s),0)/100)}</b></p>`+(schedule==='none'?'<p class="muted">Cobertura não conferida: informe a escala.</p>':'')+(flags.length?'<ul>'+flags.map(f=>'<li>'+esc(f)+'</li>').join('')+'</ul>':'<p>Nenhum alerta nos critérios verificados.</p>');
+ loadCloseStatus();
+}
+async function loadCloseStatus(){const req=++closeRequest,b=$('closeToggle'),p=$('closePatient').value,m=$('financeMonth').value;b.disabled=true;if(!p||!m)return;const {data,error}=await db.from('care_admin_month_closures').select('patient_id').eq('patient_id',p).eq('month_start',m+'-01').maybeSingle();if(req!==closeRequest)return;if(error){$('closeStatus').textContent='Encerramento indisponível: aplique a migração SQL e confira permissões.';return;}b.dataset.closed=data?'yes':'no';b.textContent=data?'Reabrir competência':'Encerrar competência';$('closeStatus').textContent=data?'Encerrada — pagamentos continuam disponíveis.':'Em aberto';b.disabled=false;}
+for(const id of ['closePatient','auditSchedule','auditHours'])$(id).addEventListener('change',renderAudit);
+$('closeToggle').addEventListener('click',working(async()=>{if(!isAdmin())return;const b=$('closeToggle'),closed=b.dataset.closed==='yes',p=$('closePatient').value,m=$('financeMonth').value;if(!closed&&auditRows().some(s=>s.status==='pending'))throw Error('Resolva os plantões pendentes antes de encerrar.');if(!confirm(`${closed?'Reabrir':'Encerrar'} ${m} para o paciente selecionado? Confira os alertas antes de continuar.`))return;b.disabled=true;try{const {error}=await db.rpc('care_admin_set_month_closed',{p_patient:p,p_month:m+'-01',p_closed:!closed});if(error)throw error;notice(closed?'Competência reaberta.':'Competência encerrada.');await refresh();}finally{await loadCloseStatus();}}));
