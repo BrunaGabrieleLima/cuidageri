@@ -1,0 +1,18 @@
+Atualizacao do financeiro - 30/11/2026
+
+Substitua somente app.js e index.html no repositorio existente.
+Nao substitua config.js ou os demais arquivos. O index.html atualiza a versao do app.js.
+Apos publicar no Vercel, atualize com Ctrl+Shift+R.
+
+Financeiro: selecione a competencia e a cuidadora. Copie ou compartilhe o relatorio.
+Recorrentes: registre uma transferencia ja efetuada pelo botao Quitar mes.
+Avulsas: mantenha o pagamento por plantao.
+O fechamento usa apenas registros aprovados e desconta pagamentos existentes.
+A quitacao acumulada insere os pagamentos por plantao numa unica requisicao,
+com referencia comum, sem alterar o modelo de dados existente.
+Nao inicia Pix nem realiza transferencia bancaria.
+
+Validacao: sintaxe JavaScript verificada localmente. Teste em ambiente de teste antes
+ de usar pagamentos reais. Nao foi testado com o Supabase de producao. O bloqueio
+local e a releitura dos saldos nao impedem todas as corridas entre administradores
+em dispositivos diferentes; para isso e necessaria protecao transacional no banco.
