@@ -418,9 +418,15 @@ async function financeClick(ev){
   await refresh();notice('Pagamento acumulado registrado.');
  }finally{financeBusy=false;b.disabled=false;}
 }
-$('financeList').addEventListener('click',working(financeClick));
-$('casualSummary').addEventListener('click',working(financeClick));
-$('mixedFinance').addEventListener('click',working(financeClick));
+// Preserve the native details/summary toggle; handle only finance action buttons.
+const runFinanceAction = working(financeClick);
+for (const id of ['financeList','casualSummary','mixedFinance']) {
+  $(id).addEventListener('click', ev => {
+    const button = ev.target.closest('button[data-action]');
+    if (!button || !ev.currentTarget.contains(button)) return;
+    return runFinanceAction(ev);
+  });
+}
 $('inviteCaregiverForm').addEventListener('submit',working(async()=>{
  if(!isAdmin())throw Error('Somente a administração pode convidar cuidadoras.');
  const name=$('inviteName').value.trim(),phone=phoneBR($('invitePhone').value);
