@@ -25,7 +25,7 @@ const paid=id=>payments.filter(p=>p.shift_id===id).reduce((t,p)=>t+Number(p.amou
 function parseCSVLine(line){const out=[];let cur='',quote=false;for(let i=0;i<line.length;i++){const c=line[i];if(c==='"'){if(quote&&line[i+1]==='"'){cur+='"';i++}else quote=!quote}else if(c===','&&!quote){out.push(cur);cur=''}else cur+=c}out.push(cur);return out}
 function csvExport(filename,rows){if(!rows.length)return notice('Não há registros para exportar.');const keys=Object.keys(rows[0]);const cell=v=>'"'+String(v??'').replace(/"/g,'""')+'"';const content='\uFEFF'+keys.join(';')+'\r\n'+rows.map(r=>keys.map(k=>cell(r[k])).join(';')).join('\r\n');const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([content],{type:'text/csv;charset=utf-8'}));a.download=filename;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000)}
 async function financeAll(table,order){const rows=[];for(let start=0;;start+=500){const {data,error}=await db.from(table).select('*').order(order,{ascending:false}).order('id',{ascending:true}).range(start,start+499);if(error)return {error};rows.push(...data);if(data.length<500)return {data:rows};}}
-async function refresh(){const admin=isAdmin();const queries=[db.from('care_patients').select('*').eq('active',true).order('name'),admin?financeAll('care_shifts','work_date'):db.from('care_shifts').select('id,caregiver_id,work_date,patient_id,status').order('work_date',{ascending:false}).limit(1000)];if(admin)queries.push(financeAll('care_payments','paid_on'),db.from('care_profiles').select('*').order('display_name'),db.from('care_phone_invites').select('id,display_name,phone_e164,status,expires_at,created_at').order('created_at',{ascending:false}),financeAll('care_month_benefits','month_start'));const results=await Promise.all(queries);for(const x of results)if(x.error)throw x.error;patients=results[0].data;shifts=results[1].data||[];payments=admin?(results[2].data||[]):[];profiles=admin?(results[3].data||[]):[];invitedPeople=admin?(results[4].data||[]):[];benefits=admin?(results[5].data||[]):[];$('patient').innerHTML=patients.map(p=>`<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');render()}
+async function refresh(){const admin=isAdmin();const queries=[db.from('care_patients').select('*').eq('active',true).order('name'),admin?financeAll('care_shifts','work_date'):db.from('care_shifts').select('id,caregiver_id,work_date,patient_id,status').order('work_date',{ascending:false}).limit(1000)];if(admin)queries.push(financeAll('care_payments','paid_on'),db.from('care_profiles').select('*').order('display_name'),db.from('care_phone_invites').select('id,display_name,phone_e164,status,expires_at,created_at').order('created_at',{ascending:false}),financeAll('care_month_benefits','month_start'));const results=await Promise.all(queries);for(const x of results)if(x.error)throw x.error;patients=results[0].data;shifts=(results[1].data||[]).map(s=>admin&&s.manual_caregiver_id?{...s,caregiver_id:s.manual_caregiver_id}:s);payments=admin?(results[2].data||[]):[];profiles=admin?(results[3].data||[]):[];invitedPeople=admin?(results[4].data||[]):[];benefits=admin?(results[5].data||[]):[];$('patient').innerHTML=patients.map(p=>`<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');render()}
 // Tarifas iniciais sugeridas somente no painel administrativo. A aprovadora pode editá-las.
 function suggestedRate(s){
   if(s.caregiver_type!=='avulsa')return Number(s.rate||0);
@@ -149,6 +149,7 @@ function renderDashboard(){
 const hasPaymentRecord=id=>payments.some(p=>String(p.shift_id)===String(id));
 function reversalAction(s){
  if(s.status!=='approved')return '';
+ if(s.manual_caregiver_id)return '<p class="muted">Lançamento administrativo · correções mediante revisão administrativa.</p>';
  return hasPaymentRecord(s.id)?'<p class="muted">Reversão indisponível: há pagamento registrado.</p>':`<div class="rowActions"><button type="button" class="small light" data-action="reverse-approval" data-id="${esc(s.id)}">Reverter aprovação</button></div>`;
 }
 function render(){const admin=isAdmin();
@@ -660,3 +661,34 @@ function exportFinancePaymentsPdf(){
  const popup=window.open('','_blank');if(!popup)return notice('Permita pop-ups para exportar o PDF.');popup.document.open();popup.document.write(report);popup.document.close();popup.focus();
 }
 $('exportPaymentsPdf').addEventListener('click',()=>{try{exportFinancePaymentsPdf()}catch(e){fail(e)}});
+
+// Administrative entries: no login or password for manual caregivers.
+let manualPeople=[];
+async function loadManualPeople(){
+ if(!isAdmin())throw Error('Acesso exclusivo da administração.');
+ const {data,error}=await db.from('care_manual_caregivers').select('id,organization_id,display_name').order('display_name');if(error)throw error;manualPeople=data||[];
+ const p=patients.find(x=>x.id===$('manualPatient').value);const o=p?.organization_id;
+ const people=[...manualPeople.filter(x=>x.organization_id===o).map(x=>({...x,label:x.display_name+' (sem acesso)'})),...profiles.filter(x=>x.role==='caregiver'&&x.approved&&!x.access_removed_at).map(x=>({...x,label:x.display_name+' (conta vinculada)'}))];
+ const old=$('manualPerson').value;$('manualPerson').innerHTML='<option value="">Selecione</option>'+people.map(x=>`<option value="${esc(x.id)}">${esc(x.label)}</option>`).join('');if(people.some(x=>x.id===old))$('manualPerson').value=old;
+}
+$('manualOpen').addEventListener('click',working(async()=>{
+ if(!isAdmin())return;const box=$('manualPanel');box.hidden=!box.hidden;if(box.hidden)return;
+ $('manualPatient').innerHTML=patients.filter(p=>p.organization_id).map(p=>`<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
+ $('manualMonth').value=$('financeMonth').value;renderManualDates();await loadManualPeople();
+}));
+$('manualPatient').addEventListener('change',working(loadManualPeople));
+$('manualCreate').addEventListener('click',working(async()=>{
+ const p=patients.find(x=>x.id===$('manualPatient').value);if(!p?.organization_id)throw Error('Selecione um paciente.');
+ const name=prompt('Nome da cuidadora sem acesso ao aplicativo:');if(name===null||!name.trim())return;
+ const b=$('manualCreate');b.disabled=true;try{const {data,error}=await db.rpc('cg_create_manual_caregiver',{o:p.organization_id,n:name.trim()});if(error)throw error;await loadManualPeople();$('manualPerson').value=data;notice('Cadastro administrativo criado, sem conta de acesso.');}finally{b.disabled=false;}
+}));
+function renderManualDates(){const m=$('manualMonth').value;if(!/^\d{4}-\d{2}$/.test(m))return;$('manualDates').innerHTML='';const last=new Date(Number(m.slice(0,4)),Number(m.slice(5)),0).getDate();const today=new Date().toLocaleDateString('sv-SE');for(let i=1;i<=last;i++){const date=m+'-'+String(i).padStart(2,'0');const weekday=new Date(date+'T12:00:00').getDay();const label=document.createElement('label');label.style.cssText='display:flex;align-items:center;gap:6px';label.innerHTML=`<input type="checkbox" value="${date}" data-weekday="${weekday}" ${date>today?'disabled':''} style="width:auto">${i}/${m.slice(5)} · ${['Dom','Seg','Ter','Qua','Qui','Sex','Sáb'][weekday]}`;$('manualDates').append(label);}manualPreview();}
+function selectedManualDates(){return [...$('manualDates').querySelectorAll('input:checked:not(:disabled)')].map(x=>x.value);}
+function manualPreview(){$('manualTotal').textContent=selectedManualDates().length+' plantão(ões) · '+money(selectedManualDates().length*Number($('manualRate').value||0));}
+$('manualMonth').addEventListener('change',renderManualDates);$('manualDates').addEventListener('change',manualPreview);$('manualRate').addEventListener('input',manualPreview);
+$('manualWeekends').addEventListener('click',()=>{$('manualDates').querySelectorAll('input:not(:disabled)').forEach(x=>x.checked=['0','6'].includes(x.dataset.weekday));manualPreview();});
+$('manualForm').addEventListener('submit',working(async()=>{
+ if(!isAdmin())return;const p=patients.find(x=>x.id===$('manualPatient').value),c=$('manualPerson').value,days=selectedManualDates(),rate=Number($('manualRate').value),hours=Number($('manualHours').value);if(!p?.organization_id||!c||!days.length||!Number.isFinite(rate)||rate<0)throw Error('Preencha cuidadora, paciente, datas e valor.');
+ if(!confirm('Confirma que os '+days.length+' plantões foram trabalhados? Total previsto '+money(days.length*rate)+'. Datas já lançadas serão ignoradas.'))return;
+ const b=$('manualSave');b.disabled=true;try{const {data,error}=await db.rpc('cg_admin_batch_shifts',{o:p.organization_id,c,patient:p.id,days,hours,rate,mode:$('manualMode').value,env:$('manualEnv').value});if(error)throw error;$('financeMonth').value=$('manualMonth').value;$('financeCaregiver').value='';await refresh();notice(data+' plantão(ões) incluído(s); '+(days.length-data)+' já existente(s).');}finally{b.disabled=false;}
+}));

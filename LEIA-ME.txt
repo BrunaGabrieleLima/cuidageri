@@ -1,0 +1,7 @@
+CUIDAGERI - CADASTRO ADMINISTRATIVO E PLANTOES EM LOTE
+Base: ultima atualizacao de pagamentos PDF.
+1. Backup do banco. Execute 04_cuidadoras_manuais.sql uma unica vez no SQL Editor. Requer as migracoes 02 e 03 previamente instaladas. Se houver erro, nao publique os arquivos; envie o erro. A migracao nao cria contas Auth nem registra pagamentos.
+2. Substitua app.js e index.html no GitHub, mantendo os demais arquivos. Atualize a pagina sem cache.
+3. Financeiro > Adicionar plantoes > paciente Dona Nilze > Cadastrar cuidadora sem acesso > Luciene. Selecione novembro/2026, Recorrente, 24h, Residencia, 200,00. Selecione sabados e domingos, confira as nove datas, confirme. O total previsto e R$ 1.800,00. Datas ja ativas da mesma cuidadora na organizacao sao ignoradas. Cobertura superior a 24h na data interrompe o lote. Apenas dias realmente trabalhados devem ser confirmados.
+4. Confira o relatorio e o saldo antes de registrar uma transferencia ja realizada. Teste em ambiente de homologacao primeiro.
+Limites: SQL nao executado em banco real; regras antigas de atribuicao de organizacao e constraints adicionais nao foram fornecidas. Podem exigir ajuste. A reversao de aprovacao de lancamentos sem conta nao foi adaptada; correcoes exigem revisao administrativa. Nao foi implementada migracao automatica do cadastro administrativo para uma futura conta de acesso. Nao ha recorrencia automatica; cada lote e confirmado manualmente.
