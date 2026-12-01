@@ -4,7 +4,7 @@ const cfg=window.APP_CONFIG||{};
 const ok=cfg.supabaseUrl?.startsWith('https://') && cfg.supabaseAnonKey && !cfg.supabaseAnonKey.startsWith('COLE_');
 const $=id=>document.getElementById(id), money=n=>Number(n||0).toLocaleString('pt-BR',{style:'currency',currency:'BRL'}), esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let closeRequest=0;
-let db,profile,session,patients=[],shifts=[],payments=[],profiles=[],invitedPeople=[];
+let db,profile,session,patients=[],shifts=[],payments=[],profiles=[],invitedPeople=[],benefits=[];
 let recoveringPassword=false,confirmationEmail="",signupCaptchaWidget=null;
 const isAdmin=()=>profile?.role==='admin'&&profile?.approved===true&&!profile?.access_removed_at;
 const inviteToken=()=>new URLSearchParams(location.search).get('convite')||'';
@@ -25,7 +25,7 @@ const paid=id=>payments.filter(p=>p.shift_id===id).reduce((t,p)=>t+Number(p.amou
 function parseCSVLine(line){const out=[];let cur='',quote=false;for(let i=0;i<line.length;i++){const c=line[i];if(c==='"'){if(quote&&line[i+1]==='"'){cur+='"';i++}else quote=!quote}else if(c===','&&!quote){out.push(cur);cur=''}else cur+=c}out.push(cur);return out}
 function csvExport(filename,rows){if(!rows.length)return notice('Não há registros para exportar.');const keys=Object.keys(rows[0]);const cell=v=>'"'+String(v??'').replace(/"/g,'""')+'"';const content='\uFEFF'+keys.join(';')+'\r\n'+rows.map(r=>keys.map(k=>cell(r[k])).join(';')).join('\r\n');const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([content],{type:'text/csv;charset=utf-8'}));a.download=filename;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000)}
 async function financeAll(table,order){const rows=[];for(let start=0;;start+=500){const {data,error}=await db.from(table).select('*').order(order,{ascending:false}).order('id',{ascending:true}).range(start,start+499);if(error)return {error};rows.push(...data);if(data.length<500)return {data:rows};}}
-async function refresh(){const admin=isAdmin();const queries=[db.from('care_patients').select('*').eq('active',true).order('name'),admin?financeAll('care_shifts','work_date'):db.from('care_shifts').select('id,caregiver_id,work_date,patient_id,status').order('work_date',{ascending:false}).limit(1000)];if(admin)queries.push(financeAll('care_payments','paid_on'),db.from('care_profiles').select('*').order('display_name'),db.from('care_phone_invites').select('id,display_name,phone_e164,status,expires_at,created_at').order('created_at',{ascending:false}));const results=await Promise.all(queries);for(const x of results)if(x.error)throw x.error;patients=results[0].data;shifts=results[1].data||[];payments=admin?(results[2].data||[]):[];profiles=admin?(results[3].data||[]):[];invitedPeople=admin?(results[4].data||[]):[];$('patient').innerHTML=patients.map(p=>`<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');render()}
+async function refresh(){const admin=isAdmin();const queries=[db.from('care_patients').select('*').eq('active',true).order('name'),admin?financeAll('care_shifts','work_date'):db.from('care_shifts').select('id,caregiver_id,work_date,patient_id,status').order('work_date',{ascending:false}).limit(1000)];if(admin)queries.push(financeAll('care_payments','paid_on'),db.from('care_profiles').select('*').order('display_name'),db.from('care_phone_invites').select('id,display_name,phone_e164,status,expires_at,created_at').order('created_at',{ascending:false}),financeAll('care_month_benefits','month_start'));const results=await Promise.all(queries);for(const x of results)if(x.error)throw x.error;patients=results[0].data;shifts=results[1].data||[];payments=admin?(results[2].data||[]):[];profiles=admin?(results[3].data||[]):[];invitedPeople=admin?(results[4].data||[]):[];benefits=admin?(results[5].data||[]):[];$('patient').innerHTML=patients.map(p=>`<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');render()}
 // Tarifas iniciais sugeridas somente no painel administrativo. A aprovadora pode editá-las.
 function suggestedRate(s){
   if(s.caregiver_type!=='avulsa')return Number(s.rate||0);
@@ -46,13 +46,18 @@ function casualRecords(){return financeRecords().filter(s=>s.caregiver_type==='a
 function avulsaRows(){return casualRecords().map(s=>({id:s.id,data:s.work_date,cuidadora:s.caregiver_name,paciente:patients.find(p=>p.id===s.patient_id)?.name||'',local:s.environment,jornada_horas:s.shift_hours,tipo:s.shift_kind,diaria:Number(s.rate||0),transporte:Number(s.transport||0),alimentacao:Number(s.meals||0),outras_despesas:Number(s.other_costs||0),total_devido:total(s),total_pago:paid(s.id),saldo:remainingCents(s)/100}));}
 const sumFinance=(list,fn)=>list.reduce((a,s)=>a+cents(fn(s)),0)/100;
 function financeGroups(rows){const groups=new Map();for(const s of rows){const k=financeKey(s);if(!groups.has(k))groups.set(k,[]);groups.get(k).push(s);}return [...groups.entries()].sort((a,b)=>a[1][0].caregiver_name.localeCompare(b[1][0].caregiver_name,'pt-BR'));}
+const monthBenefit=(key,month=$('financeMonth').value)=>benefits.find(b=>JSON.stringify([b.organization_id,b.caregiver_id])===key&&b.month_start===month+'-01');
+const benefitDue=b=>b?Number(b.amount):0;
+const benefitPaid=b=>b?.paid_on?benefitDue(b):0;
 function financeReport(list){
- const name=list[0].caregiver_name,month=$('financeMonth').value;
- const lines=[`*Fechamento financeiro — ${name}*`,`Competência: ${financeMonthLabel(month)}`];
+ const name=list[0].caregiver_name,month=$('financeMonth').value,b=monthBenefit(financeKey(list[0]));
  const hours={};for(const s of list)hours[s.shift_hours]=(hours[s.shift_hours]||0)+1;
- lines.push(`${list.length} plantão(ões) • ${Object.entries(hours).sort((a,b)=>Number(b[0])-Number(a[0])).map(([h,n])=>`${n} de ${h}h`).join(' + ')} • ${list.reduce((a,s)=>a+Number(s.shift_hours||0),0)}h`, '', '*Plantões aprovados*');
- for(const s of [...list].sort((a,b)=>a.work_date.localeCompare(b.work_date))){const extras=[['transp.',s.transport],['alim.',s.meals],['outros',s.other_costs]].filter(x=>cents(x[1])!==0).map(x=>`${x[0]} ${money(x[1])}`);lines.push(`${s.work_date.slice(5).split('-').reverse().join('/')} • ${s.shift_hours}h${s.shift_kind&&s.shift_kind!=='Normal'?' '+s.shift_kind:''} • ${money(s.rate)}${extras.length?' + '+extras.join(' + '):''} • ${patients.find(p=>p.id===s.patient_id)?.name||'Paciente'} (${s.environment||'Local não informado'})${paid(s.id)>0?' • pago '+money(paid(s.id)):''}`);}
- lines.push('','*Resumo*',`Diárias: ${money(sumFinance(list,s=>s.rate))}`,`Transporte: ${money(sumFinance(list,s=>s.transport))}`,`Alimentação: ${money(sumFinance(list,s=>s.meals))}`,`Outros: ${money(sumFinance(list,s=>s.other_costs))}`,`Total aprovado: ${money(sumFinance(list,total))}`,`Já pago: ${money(sumFinance(list,s=>paid(s.id)))}`,`*Saldo a pagar: ${money(list.reduce((a,s)=>a+remainingCents(s),0)/100)}*`);
+ const due=sumFinance(list,total)+benefitDue(b),received=sumFinance(list,s=>paid(s.id))+benefitPaid(b);
+ const lines=[`*Fechamento — ${name}*`,`Competência: ${financeMonthLabel(month)}`,`${list.length} plantão(ões): ${Object.entries(hours).sort((a,b)=>Number(b[0])-Number(a[0])).map(([h,n])=>`${n} de ${h}h`).join(' + ')}`,`Diárias: ${money(sumFinance(list,s=>s.rate))}`];
+ for(const [label,field] of [['Transporte','transport'],['Alimentação','meals'],['Outras despesas','other_costs']]){const v=sumFinance(list,s=>s[field]);if(v)lines.push(`${label}: ${money(v)}`);}
+ if(b)lines.push(`Benefícios (${b.description}): ${money(b.amount)}`);
+ lines.push(`Total: ${money(due)}`);if(received)lines.push(`Já pago: ${money(received)}`);
+ lines.push(`*Saldo a pagar: ${money(list.reduce((a,s)=>a+remainingCents(s),0)/100+benefitDue(b)-benefitPaid(b))}*`);
  return lines.join('\n');
 }
 // Somente plantoes aprovados definem a modalidade financeira.
@@ -66,11 +71,12 @@ function financeMode(list){
 }
 function financeGroupHTML(key,list){
  const name=list[0].caregiver_name, approved=list.filter(s=>s.status==='approved'), pending=list.filter(s=>s.status==='pending');
- const balance=approved.reduce((a,s)=>a+remainingCents(s),0)/100, recurring=approved.filter(s=>s.caregiver_type==='recorrente').reduce((a,s)=>a+remainingCents(s),0)/100;
+ const benefit=monthBenefit(key), extra=benefitDue(benefit)-benefitPaid(benefit);
+ const balance=approved.reduce((a,s)=>a+remainingCents(s),0)/100+extra, recurring=approved.filter(s=>s.caregiver_type==='recorrente').reduce((a,s)=>a+remainingCents(s),0)/100;
  const mode=financeMode(list);
  const button=(action,label)=>`<button type="button" class="small light" data-action="${action}" data-key="${esc(key)}">${label}</button>`;
  const valid=list[0].organization_id&&list[0].caregiver_id;
- return `<div class="casualGroup" data-finance-group="${esc(key)}"><div class="groupHead"><strong>${esc(name)} · ${esc(mode)}</strong><span>A pagar: <b>${money(balance)}</b></span></div><div style="padding:10px 14px"><p class="muted">Pacientes: ${esc(financeOrgLabel(approved))} · ${approved.length} aprovado(s) · ${pending.length} pendente(s)</p><p>Valor aprovado: <b>${money(sumFinance(approved,total))}</b> · Pago: <b>${money(sumFinance(approved,s=>paid(s.id)))}</b></p><p class="muted" data-closure-status>${valid?'Consultando encerramento…':'Vincule a cuidadora e a organização para encerrar.'}</p><div class="rowActions" style="flex-wrap:wrap">${approved.length?button('report','Copiar relatório mensal')+button('whatsapp','Enviar relatório no WhatsApp'):''}${recurring>0?`<button type="button" class="small" data-action="batch-payment" data-key="${esc(key)}">Quitar recorrentes · ${money(recurring)}</button>`:''}${valid?`<button type="button" class="small light" data-action="close-caregiver" data-key="${esc(key)}" disabled>Encerrar competência</button>`:''}</div></div><details><summary style="padding:10px 14px">Ver plantões (${approved.length} aprovado(s)${pending.length?' · '+pending.length+' pendente(s)':''})</summary><div class="tableScroll"><table class="detailTable"><thead><tr><th>Data / Jornada</th><th>Modalidade / Status</th><th>Diária</th><th>Transporte</th><th>Alimentação</th><th>Outros</th><th>Total</th><th>Pago</th><th>Saldo</th><th>Ação</th></tr></thead><tbody>${[...list].sort((a,b)=>a.work_date.localeCompare(b.work_date)).map(s=>`<tr><td>${esc(s.work_date)}<br><small>${esc(s.shift_hours)}h · ${esc(patients.find(p=>p.id===s.patient_id)?.name||'Paciente')}</small></td><td>${esc(caregiverTypeLabel(s.caregiver_type))} · ${esc(statusLabel(s.status))}</td><td>${s.status==='approved'?money(s.rate):'—'}</td><td>${s.status==='approved'?money(s.transport):'—'}</td><td>${s.status==='approved'?money(s.meals):'—'}</td><td>${s.status==='approved'?money(s.other_costs):'—'}</td><td>${s.status==='approved'?money(total(s)):'—'}</td><td>${s.status==='approved'?money(paid(s.id)):'—'}</td><td>${s.status==='approved'?money(remainingCents(s)/100):'—'}</td><td>${s.status!=='approved'?'—':remainingCents(s)===0?'Quitado':s.caregiver_type==='recorrente'?'No acumulado':s.caregiver_type==='avulsa'?`<button class="small" data-action="payment" data-id="${esc(s.id)}">Pagar</button>`:'Revisar modalidade'}</td></tr>`).join('')}</tbody></table></div></details></div>`;
+ return `<div class="casualGroup" data-finance-group="${esc(key)}"><div class="groupHead"><strong>${esc(name)} · ${esc(mode)}</strong><span>A pagar: <b>${money(balance)}</b></span></div><div style="padding:10px 14px"><p class="muted">Pacientes: ${esc(financeOrgLabel(approved))} · ${approved.length} aprovado(s) · ${pending.length} pendente(s)</p><p>Valor aprovado: <b>${money(sumFinance(approved,total)+benefitDue(benefit))}</b> · Pago: <b>${money(sumFinance(approved,s=>paid(s.id))+benefitPaid(benefit))}</b></p><p>Benefícios: <b>${money(benefitDue(benefit))}</b>${benefit?' · '+esc(benefit.description)+(benefit.paid_on?' · Pago':' · Pendente'):''}</p><p class="muted" data-closure-status>${valid?'Consultando encerramento…':'Vincule a cuidadora e a organização para encerrar.'}</p><div class="rowActions" style="flex-wrap:wrap">${approved.length?button('report','Copiar relatório mensal')+button('whatsapp','Enviar relatório no WhatsApp'):''}${valid&&approved.length&&!benefit?.paid_on?button('benefit-edit',benefit?'Editar benefícios':'Adicionar benefícios'):''}${extra>0&&!recurring?button('benefit-pay','Quitar benefícios · '+money(extra)):''}${recurring>0?`<button type="button" class="small" data-action="batch-payment" data-key="${esc(key)}">Quitar recorrentes${extra?' + benefícios':''} · ${money(recurring+extra)}</button>`:''}${valid?`<button type="button" class="small light" data-action="close-caregiver" data-key="${esc(key)}" disabled>Encerrar competência</button>`:''}</div></div><details><summary style="padding:10px 14px">Ver plantões (${approved.length} aprovado(s)${pending.length?' · '+pending.length+' pendente(s)':''})</summary><div class="tableScroll"><table class="detailTable"><thead><tr><th>Data / Jornada</th><th>Modalidade / Status</th><th>Diária</th><th>Transporte</th><th>Alimentação</th><th>Outros</th><th>Total</th><th>Pago</th><th>Saldo</th><th>Ação</th></tr></thead><tbody>${[...list].sort((a,b)=>a.work_date.localeCompare(b.work_date)).map(s=>`<tr><td>${esc(s.work_date)}<br><small>${esc(s.shift_hours)}h · ${esc(patients.find(p=>p.id===s.patient_id)?.name||'Paciente')}</small></td><td>${esc(caregiverTypeLabel(s.caregiver_type))} · ${esc(statusLabel(s.status))}</td><td>${s.status==='approved'?money(s.rate):'—'}</td><td>${s.status==='approved'?money(s.transport):'—'}</td><td>${s.status==='approved'?money(s.meals):'—'}</td><td>${s.status==='approved'?money(s.other_costs):'—'}</td><td>${s.status==='approved'?money(total(s)):'—'}</td><td>${s.status==='approved'?money(paid(s.id)):'—'}</td><td>${s.status==='approved'?money(remainingCents(s)/100):'—'}</td><td>${s.status!=='approved'?'—':remainingCents(s)===0?'Quitado':s.caregiver_type==='recorrente'?'No acumulado':s.caregiver_type==='avulsa'?`<button class="small" data-action="payment" data-id="${esc(s.id)}">Pagar</button>`:'Revisar modalidade'}</td></tr>`).join('')}</tbody></table></div></details></div>`;
 }
 function renderAvulsas(){
  if(!isAdmin())return;
@@ -79,7 +85,9 @@ function renderAvulsas(){
  $('financeCaregiver').innerHTML='<option value="">Todas as cuidadoras</option>'+groups.map(([k,list])=>`<option value="${esc(k)}">${esc(list[0].caregiver_name)} · ${esc(financeOrgLabel(list.filter(s=>s.status==='approved')))}</option>`).join('');
  $('financeCaregiver').value=groups.some(([k])=>k===selected)?selected:'';
  const rows=financeRecords();
- $('financeSummary').innerHTML=`<div class="stat"><small>Valor aprovado</small><b>${money(sumFinance(rows,total))}</b></div><div class="stat"><small>Registrado como pago</small><b>${money(sumFinance(rows,s=>paid(s.id)))}</b></div><div class="stat"><small>Saldo aprovado</small><b>${money(rows.reduce((a,s)=>a+remainingCents(s),0)/100)}</b></div>`;
+ const visibleBenefits=benefits.filter(b=>b.month_start===month+'-01'&&(! $('financeCaregiver').value||JSON.stringify([b.organization_id,b.caregiver_id])===$('financeCaregiver').value));
+ const extraDue=sumFinance(visibleBenefits,benefitDue),extraPaid=sumFinance(visibleBenefits,benefitPaid);
+ $('financeSummary').innerHTML=`<div class="stat"><small>Valor aprovado</small><b>${money(sumFinance(rows,total)+extraDue)}</b></div><div class="stat"><small>Registrado como pago</small><b>${money(sumFinance(rows,s=>paid(s.id))+extraPaid)}</b></div><div class="stat"><small>Saldo aprovado</small><b>${money(rows.reduce((a,s)=>a+remainingCents(s),0)/100+extraDue-extraPaid)}</b></div>`;
  const visible=groups.filter(([k])=>!$('financeCaregiver').value||k===$('financeCaregiver').value);
  const sections=[['casualSummary',g=>financeMode(g)==='Avulsa'],['financeList',g=>financeMode(g)==='Recorrente'],['mixedFinance',g=>!['Avulsa','Recorrente'].includes(financeMode(g))]];
  for(const [id,test] of sections){$(id).innerHTML=visible.filter(([,g])=>test(g)).map(([k,g])=>financeGroupHTML(k,g)).join('')||'<p class="muted">Nenhuma cuidadora para os filtros escolhidos.</p>';}
@@ -96,7 +104,7 @@ async function loadCaregiverClosures(){
   const status=card.querySelector('[data-closure-status]');
   if(error){status.textContent='Encerramento indisponível: '+error.message;return;}
   b.dataset.closed=data?'yes':'no';b.dataset.month=month;b.textContent=data?'Reabrir competência':'Encerrar competência';
-  status.textContent=data?'Competência encerrada · pagamentos continuam disponíveis.':'Competência em aberto';b.disabled=false;
+  status.textContent=data?'Competência encerrada · pagamentos continuam disponíveis.':'Competência em aberto';b.disabled=false;const edit=card.querySelector('[data-action="benefit-edit"]');if(edit)edit.disabled=!!data;
  }));
 }
 
@@ -382,26 +390,31 @@ async function financeClick(ev){
   financeBusy=true;b.disabled=true;
   try{const {error}=await db.rpc('care_admin_set_caregiver_month_closed',{p_organization:org,p_caregiver:person,p_month:month+'-01',p_closed:!closed});if(error)throw error;notice(closed?'Competência reaberta.':'Competência encerrada.');await refresh();}finally{financeBusy=false;await loadCaregiverClosures();}return;
  }
- if(action!=='payment'&&action!=='batch-payment')return;
+ if(action==='benefit-edit'){
+  const key=b.dataset.key,[o,c]=JSON.parse(key),m=$('financeMonth').value+'-01',old=monthBenefit(key);
+  const d=prompt('Descrição dos benefícios (ex.: auxílio alimentação, bônus):',old?.description||'');if(d===null)return;
+  const raw=prompt('Valor total dos benefícios em reais (0 para remover):',String(old?.amount||0));if(raw===null)return;
+  const a=Number(raw.trim().replace(',','.'));if(!raw.trim()||!Number.isFinite(a)||a<0||Math.abs(a*100-Math.round(a*100))>0.000001||(a>0&&!d.trim()))throw Error('Informe descrição e valor válido com até duas casas decimais.');
+  if(!confirm(a===0?'Remover benefícios não pagos?':`Salvar benefícios de ${money(a)}?`))return;
+  financeBusy=true;b.disabled=true;try{const {error}=await db.rpc('cg_set_month_benefit',{o,c,m,d,a});if(error)throw error;await refresh();notice('Benefícios atualizados.');}finally{financeBusy=false;b.disabled=false;}return;
+ }
+ if(action!=='payment'&&action!=='batch-payment'&&action!=='benefit-pay')return;
  financeBusy=true;b.disabled=true;
  try{
   if(action==='payment'){await refresh();const s=shifts.find(x=>x.id===b.dataset.id);if(!s||s.status!=='approved'||s.caregiver_type!=='avulsa')throw Error('Plantão não disponível para pagamento individual.');await paymentHandler(ev);return;}
   const month=$('financeMonth').value,key=b.dataset.key;
   if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(month))throw Error('Selecione a competência.');
   await refresh();
+  const include_recurring=action==='batch-payment';
   const list=shifts.filter(s=>s.status==='approved'&&s.caregiver_type==='recorrente'&&financeKey(s)===key&&s.work_date.slice(0,7)===month&&remainingCents(s)>0);
-  if(!list.length)throw Error('Nenhum saldo pendente.');
-  const amount=list.reduce((a,s)=>a+remainingCents(s),0)/100;
-  const date=prompt('Data da transferência única (AAAA-MM-DD):',new Date().toLocaleDateString('sv-SE'));if(!date)return;
+  const benefit=monthBenefit(key,month),extra=benefitDue(benefit)-benefitPaid(benefit);
+  const amount=(include_recurring?list.reduce((a,s)=>a+remainingCents(s),0)/100:0)+extra;
+  if(amount<=0)throw Error('Nenhum saldo pendente.');
+  const date=prompt('Data da transferência já realizada (AAAA-MM-DD):',new Date().toLocaleDateString('sv-SE'));if(!date)return;
   if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||Number.isNaN(Date.parse(date))||new Date(date).toISOString().slice(0,10)!==date)throw Error('Data inválida.');
   const ref=prompt('Referência do Pix/comprovante (opcional):','');if(ref===null)return;
-  if(!confirm(`Registrar transferência já realizada de ${money(amount)} para ${list[0].caregiver_name}, competência ${financeMonthLabel(month)}, quitando ${list.length} plantão(ões)?`))return;
-  const batch='Fechamento '+month+' / '+crypto.randomUUID()+(ref.trim()?' / '+ref.trim():'');
-  const records=list.map(s=>({shift_id:s.id,amount:remainingCents(s)/100,paid_on:date,reference:batch,created_by:session.user.id}));
-  await refresh();
-  const current=shifts.filter(s=>s.status==='approved'&&s.caregiver_type==='recorrente'&&financeKey(s)===key&&s.work_date.slice(0,7)===month&&remainingCents(s)>0);
-  if(current.length!==records.length||records.some(r=>!current.some(s=>s.id===r.shift_id&&remainingCents(s)===cents(r.amount))))throw Error('Os saldos mudaram. Confira o fechamento e tente novamente.');
-  const {error}=await db.from('care_payments').insert(records);if(error)throw error;
+  if(!confirm(`Registrar transferência já realizada de ${money(amount)}${extra?' (inclui '+money(extra)+' de benefícios)':''}?`))return;
+  const [o,c]=JSON.parse(key);const {error}=await db.rpc('cg_pay_month_benefit',{o,c,m:month+'-01',dt:date,ref:'Fechamento '+month+' / '+crypto.randomUUID()+(ref.trim()?' / '+ref.trim():''),include_recurring,expected:amount});if(error)throw error;
   await refresh();notice('Pagamento acumulado registrado.');
  }finally{financeBusy=false;b.disabled=false;}
 }
@@ -459,7 +472,7 @@ $('exportBtn').addEventListener('click',()=>{if(!isAdmin())return notice('Acesso
 $('financeMonth').addEventListener('change',()=>renderAvulsas());
 $('financeCaregiver').addEventListener('change',()=>renderAvulsas());
 $('exportAvulsas').addEventListener('click',()=>{if(!isAdmin())return;csvExport('fechamento_avulsas.csv',avulsaRows());});
-$('exportFinance').addEventListener('click',()=>{if(!isAdmin())return;csvExport('financeiro.csv',financeRecords().map(s=>({data:s.work_date,cuidadora:s.caregiver_name,modalidade:caregiverTypeLabel(s.caregiver_type),diaria:s.rate,transporte:s.transport,alimentacao:s.meals,outros:s.other_costs,devido:total(s),pago:paid(s.id),saldo:total(s)-paid(s.id)})));});
+$('exportFinance').addEventListener('click',()=>{if(!isAdmin())return;csvExport('financeiro.csv',[...financeRecords().map(s=>({data:s.work_date,cuidadora:s.caregiver_name,modalidade:caregiverTypeLabel(s.caregiver_type),diaria:s.rate,transporte:s.transport,alimentacao:s.meals,outros:s.other_costs,beneficios:0,descricao_beneficios:'',devido:total(s),pago:paid(s.id),saldo:total(s)-paid(s.id)})),...benefits.filter(b=>b.month_start===$('financeMonth').value+'-01'&&(!$('financeCaregiver').value||JSON.stringify([b.organization_id,b.caregiver_id])===$('financeCaregiver').value)).map(b=>({data:b.month_start,cuidadora:shifts.find(s=>s.caregiver_id===b.caregiver_id&&s.organization_id===b.organization_id)?.caregiver_name||b.caregiver_id,modalidade:'Benefícios',diaria:0,transporte:0,alimentacao:0,outros:0,beneficios:b.amount,descricao_beneficios:b.description,devido:benefitDue(b),pago:benefitPaid(b),saldo:benefitDue(b)-benefitPaid(b)}))]);});
 
 // Conferência CSV administrativa, sem inserção automática de dados históricos.
 $('csvFile').addEventListener('change',working(async()=>{
