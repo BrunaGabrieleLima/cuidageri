@@ -644,6 +644,43 @@ function financePaymentRows(month,person){
  }
  return rows.sort((a,b)=>String(a.date).localeCompare(String(b.date))||String(a.name).localeCompare(String(b.name),'pt-BR'));
 }
+// PDF financeiro nativo: sem janela de impressao, sem enviar dados ao CDN.
+function downloadFinancePdf(html,filename){
+ const Pdf=window.jspdf?.jsPDF;
+ if(!Pdf)throw Error('Biblioteca PDF indisponível. Verifique a conexão e atualize a página.');
+ const doc=new Pdf({orientation:'landscape',unit:'mm',format:'a4'});
+ if(typeof doc.autoTable!=='function')throw Error('Biblioteca de tabelas PDF indisponível. Atualize a página.');
+ const root=new DOMParser().parseFromString(html,'text/html');
+ const width=doc.internal.pageSize.getWidth(),height=doc.internal.pageSize.getHeight(),margin=12,usable=width-2*margin;
+ const navy=[29,78,123],ink=[23,50,75];let y=14;
+ const txt=e=>(e?.textContent||'').trim().replace(/\s+/g,' ');
+ const write=(value,size=10,bold=false)=>{doc.setFont('helvetica',bold?'bold':'normal');doc.setFontSize(size);doc.setTextColor(...ink);const lines=doc.splitTextToSize(value,usable);const h=size*0.3528*1.2;if(y+lines.length*h>height-15){doc.addPage();y=14;}doc.text(lines,margin,y);y+=lines.length*h+2;};
+ write('CuidaGeri',12,true);write(txt(root.querySelector('h1')),18,true);
+ const meta=root.querySelector('header p');if(meta)write(meta.innerHTML.replace(/<br\s*\/?\s*>/gi,' | ').replace(/<[^>]*>/g,'').replace(/&amp;/g,'&'),10);
+ doc.setDrawColor(...navy);doc.setLineWidth(0.6);doc.line(margin,y, width-margin,y);y+=6;
+ const cards=[...root.querySelectorAll('.totals > div')];if(cards.length){const w=(usable-4*(cards.length-1))/cards.length;cards.forEach((e,i)=>{const x=margin+i*(w+4);doc.setDrawColor(214,226,236);doc.rect(x,y,w,19);doc.setFont('helvetica','normal');doc.setFontSize(9);doc.text(txt(e.firstChild),x+3,y+6);doc.setFont('helvetica','bold');doc.setFontSize(15);doc.text(txt(e.querySelector('strong')),x+3,y+14);});y+=25;}
+ const tables=[...root.querySelectorAll('table')];
+ for(const table of tables){
+  const heading=table.previousElementSibling;const title=heading?.tagName==='H2'?txt(heading):'';
+  if(y+25>height-15){doc.addPage();y=14;}
+  if(title)write(title,12,true);
+  const n=table.tHead.rows[0].cells.length;
+  const widths=n===11?[9,15,12,8,8,8,8,8,8,8,8]:n===5?[34,15,17,17,17]:n===6?[13,19,12,25,19,12]:[73,27];
+  const weights=widths.length===n?widths:Array(n).fill(1),sum=weights.reduce((a,b)=>a+b,0),cols={};
+  weights.forEach((v,i)=>cols[i]={cellWidth:usable*v/sum,halign:(n===11&&i>=3)||(n===5&&i>=2)||(n===6&&i===5)||(n===2&&i===1)?'right':n===5&&i===1?'center':'left'});
+  const rows=section=>section?[...section.rows].map(row=>[...row.cells].map(c=>({content:txt(c),colSpan:c.colSpan,styles:c.colSpan>1?{halign:'left'}:{}}))):[];
+  const head=rows(table.tHead),body=[...table.tBodies].flatMap(rows),foot=rows(table.tFoot);
+  // Subtotais entram no fim do corpo, uma unica vez, mesmo em tabelas multipagina.
+  foot.forEach(row=>body.push(row.map(c=>({...c,styles:{...c.styles,fontStyle:'bold',fillColor:[230,239,248]}}))));
+  doc.autoTable({head,body,startY:y,margin:{top:14,bottom:15,left:margin,right:margin},tableWidth:usable,showHead:'everyPage',rowPageBreak:'avoid',theme:'striped',styles:{font:'helvetica',fontSize:n===11?8:9,cellPadding:1.7,overflow:'linebreak',valign:'middle',textColor:ink,lineWidth:0.1,lineColor:[223,231,238]},headStyles:{fillColor:navy,textColor:255,fontStyle:'bold'},alternateRowStyles:{fillColor:[243,247,251]},columnStyles:cols,didParseCell(data){if(data.section==='head')data.cell.styles.halign=cols[data.column.index].halign;}});
+  y=doc.lastAutoTable.finalY+7;
+ }
+ if(!tables.length)write('Nenhum registro para os filtros selecionados.');
+ const footer=txt(root.querySelector('footer'));if(footer)write(footer,9);
+ const pages=doc.getNumberOfPages();for(let i=1;i<=pages;i++){doc.setPage(i);doc.setFont('helvetica','normal');doc.setFontSize(8);doc.setTextColor(82,104,126);doc.text('CuidaGeri | '+i+' / '+pages,width-margin,height-7,{align:'right'});}
+ doc.save(filename);
+}
+
 function exportFinancePaymentsPdf(){
  if(!isAdmin())return notice('Acesso exclusivo da administração.');
  const month=$('financeMonth').value,person=$('financeCaregiver').value;
@@ -658,7 +695,7 @@ function exportFinancePaymentsPdf(){
  const body=rows.map(r=>`<tr><td>${esc(dateBR(r.date))}</td><td>${esc(r.name)}</td><td>${esc(r.kind)}</td><td>${esc(r.detail)}</td><td class="ref">${esc(r.reference||'—')}</td><td class="num">${money(r.amount)}</td></tr>`).join('');
  const summary=[...groups.values()].sort((a,b)=>String(a.name).localeCompare(String(b.name),'pt-BR')).map(r=>`<tr><td>${esc(r.name)}</td><td class="num">${money(r.amount/100)}</td></tr>`).join('');
  const report=`<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>CuidaGeri — Pagamentos ${esc(month)}</title><style>@page{size:A4 landscape;margin:12mm}*{box-sizing:border-box}body{font:11px Arial,sans-serif;color:#17324b;margin:0}header{border-bottom:3px solid #1e527e;padding:10px 0}h1{font-size:19px}h2{font-size:14px;margin:18px 0 8px}p{line-height:1.5}.totals{display:flex;gap:12px;margin:12px 0}.totals div{border:1px solid #d6e2ec;padding:12px;flex:1}.totals strong{display:block;font-size:18px;margin-top:5px}table{border-collapse:collapse;width:100%;table-layout:auto}thead{display:table-header-group}th{background:#1d4e7b;color:white;text-align:left}th,td{padding:7px;border-bottom:1px solid #dfe7ee;vertical-align:top}tr{break-inside:avoid;page-break-inside:avoid}tr:nth-child(even) td{background:#f3f7fb}.num{text-align:right;white-space:nowrap}.ref{max-width:230px;overflow-wrap:anywhere}button{background:#1e527e;color:white;border:0;padding:10px 16px;border-radius:6px;cursor:pointer}.toolbar{padding:12px 0}footer{margin-top:15px;color:#52687e}@media print{.toolbar{display:none}body{print-color-adjust:exact;-webkit-print-color-adjust:exact}}</style></head><body><div class="toolbar"><button onclick="window.print()">Imprimir / Salvar como PDF</button> Escolha Salvar como PDF no destino da impressão.</div><header><strong>CuidaGeri</strong><h1>Relatório de pagamentos registrados</h1><p>Competência: ${esc(financeMonthLabel(month))} · Cuidadora: ${esc(selected)}<br>Emitido em ${esc(new Date().toLocaleString('pt-BR'))}</p></header><div class="totals"><div>Plantões pagos<strong>${money(sum-extra)}</strong></div><div>Valores adicionais pagos<strong>${money(extra)}</strong></div><div>Total pago<strong>${money(sum)}</strong></div></div><h2>Total por cuidadora</h2>${rows.length?`<table><thead><tr><th>Cuidadora</th><th class="num">Total pago</th></tr></thead><tbody>${summary}</tbody></table>`:'<p>Nenhum pagamento registrado para os filtros.</p>'}<h2>Discriminação dos pagamentos</h2>${rows.length?`<table><thead><tr><th>Data do pagamento</th><th>Cuidadora</th><th>Modalidade</th><th>Descrição</th><th>Referência / comprovante</th><th class="num">Valor pago</th></tr></thead><tbody>${body}</tbody></table>`:''}<footer>Inclui pagamentos registrados para a competência selecionada, mesmo quando efetuados em outro mês. Parcelas de uma mesma transferência acumulada podem aparecer em várias linhas com a mesma referência; o total soma cada parcela apenas uma vez. Não é comprovante bancário.${missing?` Atenção: ${missing} pagamento(s) carregado(s) sem plantão correspondente não puderam ser classificados por competência.`:''}</footer></body></html>`;
- const popup=window.open('','_blank');if(!popup)return notice('Permita pop-ups para exportar o PDF.');popup.document.open();popup.document.write(report);popup.document.close();popup.focus();
+ downloadFinancePdf(report,`CuidaGeri_pagamentos_${month}.pdf`);
 }
 $('exportPaymentsPdf').addEventListener('click',()=>{try{exportFinancePaymentsPdf()}catch(e){fail(e)}});
 
@@ -721,6 +758,6 @@ $('exportPendingPdf').addEventListener('click',async()=>{
  if(!isAdmin())return notice('Acesso exclusivo da administração.');
  const month=$('financeMonth').value,person=$('financeCaregiver').value,selected=$('financeCaregiver').selectedOptions[0]?.textContent||'Todas as cuidadoras';
  if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(month))return notice('Selecione uma competência.');
- const popup=window.open('','_blank');if(!popup)return notice('Permita pop-ups para exportar o PDF.');
- try{popup.document.write('<p>Atualizando saldos...</p>');await refresh();if(!isAdmin())throw Error('Acesso indisponível.');const report=pendingFinanceHtml(month,selected,pendingFinanceData(month,person));popup.document.open();popup.document.write(report);popup.document.close();popup.focus();}catch(e){popup.close();fail(e);}
+ const button=$('exportPendingPdf');button.disabled=true;
+ try{await refresh();if(!isAdmin())throw Error('Acesso indisponível.');const report=pendingFinanceHtml(month,selected,pendingFinanceData(month,person));downloadFinancePdf(report,`CuidaGeri_a_pagar_${month}.pdf`);}catch(e){fail(e);}finally{button.disabled=false;}
 });
